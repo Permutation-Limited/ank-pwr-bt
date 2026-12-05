@@ -113,8 +113,17 @@ export interface DeviceModel {
   preferredOuter?: OuterName;
   /** Commands to send once the session is authorized (e.g. start telemetry). */
   onAuthorized: ModelCommand[];
-  /** Decode a telemetry message; return [] if it isn't one this model knows. */
+  /**
+   * Decode a telemetry message; return [] if it isn't one this model knows.
+   * Values are in canonical units (temperatures in °C), whatever the station
+   * displays; see ``present``.
+   */
   decodeTelemetry(cmd: string, params: Params): TelemetryField[];
+  /**
+   * Convert decoded fields to how the station itself shows them (e.g. °F when
+   * set to °F), for display. Absent: show them as decoded.
+   */
+  present?(fields: TelemetryField[]): TelemetryField[];
   /** Settings this model can change. */
   settings?: readonly SettingSpec[];
   /** Pull a part number out of telemetry, if the model knows where it is. */

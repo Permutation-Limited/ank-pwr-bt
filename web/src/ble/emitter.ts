@@ -18,6 +18,4 @@ export class Emitter<Events extends Record<string, unknown>> {
   }
 }
 
-export function errMsg(e: unknown): string {
-  return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
-}
+export { errMsg } from "../protocol";

@@ -9,7 +9,10 @@
     "@mui/icons-material": "^7.0.0",
     "@mui/material": "^7.0.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "@matter/main": "0.18.1",
+    "@matter/nodejs": "0.18.1",
+    "@homebridge/dbus-native": "0.7.9"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -1,0 +1,53 @@
+load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
+load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+
+# solix-bridge: SOLIX station over BlueZ (D-Bus) -> Matter device.
+# Reuses web/src/protocol/ unchanged.
+
+SRCS = glob(
+    ["src/**/*.ts"],
+    exclude = ["src/**/*.test.ts"],
+)
+
+TEST_SRCS = glob(
+    ["src/**/*.test.ts"],
+    allow_empty = True,
+)
+
+DEPS = [
+    "//:node_modules/@homebridge/dbus-native",
+    "//:node_modules/@matter/main",
+    "//:node_modules/@matter/nodejs",
+]
+
+# Sources for the type-check, which lives at the repo root (//:bridge_typecheck_test)
+# because tsc's rootDir must contain both bridge/ and web/src/protocol/.
+copy_to_bin(
+    name = "srcs",
+    srcs = SRCS + TEST_SRCS,
+    visibility = ["//:__pkg__"],
+)
+
+# One self-contained ESM file for the container (no node_modules needed).
+# dbus-native is CommonJS and requires Node built-ins, so give the bundle a
+# require().
+esbuild(
+    name = "bundle",
+    srcs = SRCS + ["//web:protocol_srcs"],
+    config = {
+        # matter.js imports Bun's built-in sqlite statically (Bun-only storage driver).
+        "alias": {"bun:sqlite": "./bridge/src/stubs/bun-sqlite.ts"},
+        "banner": {"js": "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);"},
+    },
+    entry_point = "src/main.ts",
+    # dbus-native's optional require() for abstract-namespace D-Bus sockets (in a try/catch).
+    external = ["abstract-socket"],
+    format = "esm",
+    output = "solix-bridge.mjs",
+    platform = "node",
+    target = ["node22"],
+    tsconfig = "//:bridge_tsconfig",
+    visibility = ["//visibility:public"],
+    deps = DEPS,
+)

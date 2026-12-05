@@ -4,29 +4,18 @@
 //
 // Anker values come from the SolixBLE project (github.com/flip-dots/SolixBLE).
 
+import { ANKER_COMPANY_ID, SOLIX_COMMAND, SOLIX_SERVICE, SOLIX_SERVICE_8C85, SOLIX_TELEMETRY } from "../protocol";
+
 const BASE = "-0000-1000-8000-00805f9b34fb";
 const short = (n: number) => n.toString(16).padStart(8, "0") + BASE;
 
-/**
- * SolixBLE's identifying UUID for the ``ff09`` transport. Bleak finds the
- * characteristics by UUID alone, so SolixBLE never needed the GATT service
- * that actually contains them. Web Bluetooth does.
- */
-export const SOLIX_SERVICE = short(0xff09);
-/** Likely GATT container of the command/telemetry characteristics (same base UUID). */
-export const SOLIX_SERVICE_8C85 = "8c850001-0302-41c5-b46e-cf057c562025";
-/** Write characteristic for commands and negotiation requests. */
-export const SOLIX_COMMAND = "8c850002-0302-41c5-b46e-cf057c562025";
-/** Notify characteristic for telemetry and negotiation replies. */
-export const SOLIX_TELEMETRY = "8c850003-0302-41c5-b46e-cf057c562025";
+// The transport identifiers themselves live in protocol/transport.ts (shared with the Node bridge).
+export { ANKER_COMPANY_ID, SOLIX_COMMAND, SOLIX_SERVICE, SOLIX_SERVICE_8C85, SOLIX_TELEMETRY };
 
 /** Legacy transport (767 / F2000 on older firmware). Not spoken yet. */
 export const SOLIX_LEGACY_SERVICE = short(0x1780);
 /** Transport used by Prime power banks. Not spoken yet. */
 export const SOLIX_2215_SERVICE = short(0x2215);
-
-/** BLE company identifier Anker publishes its advertisement record under. */
-export const ANKER_COMPANY_ID = 0xffff;
 
 export const SOLIX_SERVICES = [SOLIX_SERVICE, SOLIX_LEGACY_SERVICE, SOLIX_2215_SERVICE];
 

@@ -1,24 +1,21 @@
-// Web Bluetooth client for SOLIX devices. Owns the BluetoothDevice, the GATT
-// connection, the protocol session and the retry/fallback policy, and reports
-// everything through typed events. No DOM: any UI can sit on top.
+// Web Bluetooth client for SOLIX devices. Owns the BluetoothDevice and the
+// GATT connection; the handshake policy, model and decoding come from the
+// shared SessionDriver (protocol/driver.ts, also used by the Node bridge).
+// Reports everything through typed events. No DOM: any UI can sit on top.
 
 import {
-  type AnkerRecord, type Announcement, CAPABILITY_ENCRYPTED_ECDH, type CommandOptions, type DeviceModel,
-  KNOWN_PRODUCT_TYPES, type OuterName, type Params, type SessionState, type SettingSpec, SolixSession,
-  type TelemetryField, type TimestampStyle, buildSettingCommand, hex, parseAnkerRecord, resolveModel,
+  type AnkerRecord, type Announcement, type CommandOptions, KNOWN_PRODUCT_TYPES, type LogLevel, type OuterName,
+  type OuterPreference, type Params, type SessionState, type SettingSpec, SessionDriver, type TelemetryField,
+  type TimestampStyle, errMsg, parseAnkerRecord,
 } from "../protocol";
-import { Emitter, errMsg } from "./emitter";
+import { Emitter } from "./emitter";
 import { exploreGatt, type ServiceInfo } from "./gatt-explorer";
 import {
   ANKER_COMPANY_ID, DEFAULT_OPTIONAL_SERVICES, SOLIX_COMMAND, SOLIX_GATT_CANDIDATES, SOLIX_SERVICES,
   SOLIX_TELEMETRY,
 } from "./uuids";
 
-const OPEN_RETRY_MS = 8000;
-const MAX_OPENS = 3;
-
-export type LogLevel = "info" | "ok" | "warn" | "err";
-export type OuterPreference = "auto" | OuterName;
+export type { LogLevel, OuterPreference };
 
 export interface ClientSettings {
   /** Handshake variant; "auto" uses advertisement, then model hint, then plain with encrypted fallback. */
@@ -103,27 +100,26 @@ export function buildRequestOptions(filter: DeviceFilter): RequestDeviceOptions 
 }
 
 export class SolixClient extends Emitter<ClientEvents> {
-  settings: ClientSettings = { outer: "auto", runModelCommands: true };
-
   private device: BluetoothDevice | null = null;
   private advAbort: AbortController | null = null;
-  private anker: AnkerRecord | null = null;
-  private model: DeviceModel = resolveModel({});
-  private session: SolixSession | null = null;
+  private clientSettings: ClientSettings = { outer: "auto", runModelCommands: true };
+  private driver = this.newDriver();
   private write: BluetoothRemoteGATTCharacteristic | null = null;
   private notify: BluetoothRemoteGATTCharacteristic | null = null;
-  private retryTimer: ReturnType<typeof setTimeout> | undefined;
-  private opens = 0;
-  private forcedOuter: OuterName | null = null;
-  private settledOnce = false;
   private userDisconnect = false;
   private isSolix = false;
 
   // ---------------------------------------------------------------- public API
 
+  get settings(): ClientSettings { return this.clientSettings; }
+  set settings(s: ClientSettings) {
+    this.clientSettings = s;
+    this.driver.settings = s;
+  }
+
   get hasDevice() { return !!this.device; }
   get connected() { return !!this.device?.gatt?.connected; }
-  get authorized() { return this.session?.state === "authorized"; }
+  get authorized() { return this.driver.authorized; }
 
   /** Show the browser's device picker; resolves false if the user cancels. */
   async requestDevice(filter: DeviceFilter): Promise<boolean> {
@@ -163,14 +159,14 @@ export class SolixClient extends Emitter<ClientEvents> {
     }
     if (!this.isSolix) {
       this.emitSession("unsupported");
-      this.settle(false);
+      this.emit("settled", { authorized: false });
     }
   }
 
   disconnect() {
     this.userDisconnect = true;
     this.detachSolix();
-    this.session = null;
+    this.driver.stop();
     this.advAbort?.abort();
     this.device?.gatt?.disconnect();
     this.emitConnection();
@@ -179,34 +175,22 @@ export class SolixClient extends Emitter<ClientEvents> {
 
   /** Send a raw session command, e.g. ("4100", [[0xa1, Uint8Array.of(0x21)]]). */
   async sendCommand(cmd: string, tags: [number, Uint8Array][], timestamp: TimestampStyle = "fe") {
-    if (!this.session) throw new Error("no session");
-    await this.session.sendCommand(cmd, tags, timestamp);
+    await this.driver.sendCommand(cmd, tags, timestamp);
   }
 
   /** Settings the current model can change. */
-  get settingSpecs(): readonly SettingSpec[] { return this.model.settings ?? []; }
+  get settingSpecs(): readonly SettingSpec[] { return this.driver.model.settings ?? []; }
 
   /** Send one settings command; values are in the spec's field order. */
   async sendSetting(spec: SettingSpec, values: number[], opts: CommandOptions & { timestamp?: TimestampStyle } = {}) {
-    const c = buildSettingCommand(spec, values, opts);
-    await this.sendCommand(c.cmd, c.tags, opts.timestamp);
-    this.log(`sent ${c.description} (${c.cmd})`, "ok");
+    await this.driver.sendSetting(spec, values, opts);
   }
 
   /** Send the resolved model's post-authorization commands. */
-  async runModelCommands() {
-    for (const c of this.model.onAuthorized) {
-      try {
-        await this.sendCommand(c.cmd, c.tags);
-        this.log(`sent ${c.description} (${c.cmd})`);
-      } catch (e) {
-        this.log(`${c.description} failed: ${errMsg(e)}`, "err");
-      }
-    }
-  }
+  async runModelCommands() { await this.driver.runModelCommands(); }
 
   /** Commands the current model sends after authorization (for display). */
-  get modelCommands() { return this.model.onAuthorized; }
+  get modelCommands() { return this.driver.model.onAuthorized; }
 
   /** Enumerate the accessible GATT tree. Throws if nothing is accessible. */
   async exploreGatt(): Promise<ServiceInfo[]> {
@@ -220,25 +204,19 @@ export class SolixClient extends Emitter<ClientEvents> {
 
   private adopt(device: BluetoothDevice) {
     this.detachSolix();
+    this.driver.stop();
     this.device = device;
-    this.anker = null;
-    this.forcedOuter = null;
-    this.model = resolveModel({ name: device.name });
+    this.driver = this.newDriver({ name: device.name });
     device.addEventListener("gattserverdisconnected", () => void this.onDisconnected());
-    this.log(`selected ${device.name ?? "(unnamed)"} [${device.id}] → model: ${this.model.name}`);
+    this.log(`selected ${device.name ?? "(unnamed)"} [${device.id}] → model: ${this.driver.model.name}`);
     this.emitConnection();
     this.emitSession();
   }
 
   private async onDisconnected() {
     this.log("gattserverdisconnected");
-    clearTimeout(this.retryTimer);
     this.emitConnection();
-    const s = this.session;
-    if (!this.userDisconnect && s && !s.replied && s.outer === "plain"
-        && this.settings.outer === "auto" && this.forcedOuter !== "encrypted") {
-      this.forcedOuter = "encrypted";
-      this.log("device dropped the link before replying to the plain handshake; retrying with the encrypted one", "warn");
+    if (this.driver.noteLinkLost() && !this.userDisconnect) {
       await this.connect();
       return;
     }
@@ -273,10 +251,8 @@ export class SolixClient extends Emitter<ClientEvents> {
       if (companyId !== ANKER_COMPANY_ID) return;
       const rec = parseAnkerRecord(v);
       if (!rec) return;
-      this.anker = rec;
       info.anker = { ...rec, productName: KNOWN_PRODUCT_TYPES[rec.productType] };
-      const model = resolveModel({ name: this.device?.name, productType: rec.productType });
-      if (model.id !== this.model.id && !this.session) this.model = model;
+      this.driver.setHints({ name: this.device?.name, productType: rec.productType, capability: rec.capability });
     });
     e.serviceData.forEach((v, uuid) => info.serviceData.push({ uuid, bytes: bytesOf(v) }));
     this.emit("advertisement", info);
@@ -305,63 +281,30 @@ export class SolixClient extends Emitter<ClientEvents> {
     [this.write, this.notify] = found;
     this.notify.addEventListener("characteristicvaluechanged", this.onValue);
     await this.notify.startNotifications();
-    await this.startSession(this.chooseOuter());
+    await this.driver.start();
     return true;
   }
 
   private detachSolix() {
-    clearTimeout(this.retryTimer);
     this.notify?.removeEventListener("characteristicvaluechanged", this.onValue);
     this.notify = null;
     this.write = null;
   }
 
-  private chooseOuter(): OuterName {
-    if (this.settings.outer !== "auto") return this.settings.outer;
-    if (this.forcedOuter) return this.forcedOuter;
-    const cap = this.anker?.capability;
-    if (cap != null) return cap & CAPABILITY_ENCRYPTED_ECDH ? "encrypted" : "plain";
-    return this.model.preferredOuter ?? "plain";
-  }
-
-  private async startSession(outer: OuterName) {
-    this.opens = 0;
-    this.settledOnce = false;
-    this.session = new SolixSession({
-      outer,
+  private newDriver(hints: { name?: string } = {}) {
+    const driver = new SessionDriver({
       write: (frame) => this.writeFrame(frame),
-      log: (m) => this.log(`solix: ${m}`),
-      onState: (s) => this.onSessionState(s),
-      onMessage: (m) => this.onSessionMessage(m.cmd, m.encrypted, m.params, m.status),
-    });
-    this.log(`starting SOLIX handshake (${outer} outer, model: ${this.model.name})`);
-    this.emitSession();
-    await this.openSession();
-  }
-
-  private async openSession() {
-    const s = this.session;
-    if (!s) return;
-    this.opens++;
-    try {
-      await s.open();
-    } catch (e) {
-      this.log(`open failed: ${errMsg(e)}`, "err");
-    }
-    clearTimeout(this.retryTimer);
-    this.retryTimer = setTimeout(() => {
-      if (this.session !== s || s.state !== "negotiating" || s.replied) return;
-      if (this.opens < MAX_OPENS) {
-        this.log("no reply to the handshake yet; resending x001");
-        void this.openSession();
-      } else if (s.outer === "plain" && this.settings.outer === "auto" && this.forcedOuter !== "encrypted") {
-        this.forcedOuter = "encrypted";
-        void this.startSession("encrypted");
-      } else {
-        this.log("device never answered the handshake", "err");
-        this.settle(false);
-      }
-    }, OPEN_RETRY_MS);
+      log: (m, level) => this.log(m, level),
+      onState: () => this.emitSession(),
+      onModel: () => this.emitSession(),
+      onSettled: (authorized) => this.emit("settled", { authorized }),
+      onMessage: (m) => this.emit("telemetry", {
+        at: new Date(), cmd: m.cmd, encrypted: m.encrypted, params: m.params,
+        fields: this.driver.model.present?.(m.fields) ?? m.fields,
+      }),
+    }, hints);
+    driver.settings = this.clientSettings;
+    return driver;
   }
 
   private async writeFrame(frame: Uint8Array) {
@@ -374,50 +317,8 @@ export class SolixClient extends Emitter<ClientEvents> {
 
   private onValue = (ev: Event) => {
     const v = (ev.target as BluetoothRemoteGATTCharacteristic).value;
-    if (v && this.session) void this.session.handleNotification(bytesOf(v));
+    if (v) void this.driver.handleNotification(bytesOf(v));
   };
-
-  private onSessionState(state: SessionState) {
-    this.emitSession();
-    if (state === "authorized") {
-      this.log("SOLIX session authorized", "ok");
-      if (this.settings.runModelCommands) void this.runModelCommands();
-      this.settle(true);
-    } else if (state === "awaiting-confirmation") {
-      const w = this.session?.announcement.confirmationWindow;
-      this.log(`approve this browser on the power station (short-press its IoT or power button)${w ? ` within ${w}s` : ""}`, "warn");
-    } else if (state === "failed") {
-      this.settle(false);
-    }
-  }
-
-  private onSessionMessage(cmd: string, encrypted: boolean, params: Params, status: number | null) {
-    // Replies to our commands lead with a status byte; telemetry pushes don't.
-    if (status !== null) {
-      // Short replies (setting acks) in full; telemetry-sized ones (c900) as a tag count.
-      const all = [...params].map(([k, v]) => `${k.toString(16)}=${hex(v)}`).join(" ");
-      const tags = all.length <= 80 ? all : `${params.size} tags`;
-      this.log(`reply ${cmd} status 0x${status.toString(16).padStart(2, "0")}${tags ? ` ${tags}` : ""}`,
-        status === 0 ? "ok" : "warn");
-    }
-    // Telemetry may reveal the exact model (part number) on generic devices.
-    const part = this.model.partNumber?.(params);
-    if (part) {
-      const better = resolveModel({ name: this.device?.name, productType: this.anker?.productType, partNumber: part });
-      if (better.id !== this.model.id) {
-        this.model = better;
-        this.log(`model identified from telemetry: ${better.name} (${part})`, "ok");
-        this.emitSession();
-      }
-    }
-    this.emit("telemetry", { at: new Date(), cmd, encrypted, params, fields: this.model.decodeTelemetry(cmd, params) });
-  }
-
-  private settle(authorized: boolean) {
-    if (this.settledOnce) return;
-    this.settledOnce = true;
-    this.emit("settled", { authorized });
-  }
 
   // ---------------------------------------------------------------- events
 
@@ -434,11 +335,12 @@ export class SolixClient extends Emitter<ClientEvents> {
   }
 
   private emitSession(override?: SessionSnapshot["state"]) {
-    const s = this.session;
+    const s = this.driver.session;
+    const model = this.driver.model;
     this.emit("session", {
       state: override ?? s?.state ?? "not-started",
       outer: s?.outer,
-      model: { id: this.model.id, name: this.model.name },
+      model: { id: model.id, name: model.name },
       announcement: { ...(s?.announcement ?? {}) },
       error: s?.error,
     });

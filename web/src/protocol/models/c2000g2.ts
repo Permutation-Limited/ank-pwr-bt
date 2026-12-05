@@ -321,5 +321,6 @@ export const c2000g2: DeviceModel = {
   onAuthorized: GEN2_ON_AUTHORIZED,
   settings: C2000G2_SETTINGS,
   partNumber: (p) => decodeTags([C2000G2_FIELDS[0]!], p).find((f) => f.key === "device_pn")?.value as string | undefined,
-  decodeTelemetry: (cmd, p) => (GEN2_TELEMETRY_CMDS.includes(cmd) ? inStationUnit(decodeTags(C2000G2_FIELDS, p)) : []),
+  decodeTelemetry: (cmd, p) => (GEN2_TELEMETRY_CMDS.includes(cmd) ? decodeTags(C2000G2_FIELDS, p) : []),
+  present: inStationUnit,
 };

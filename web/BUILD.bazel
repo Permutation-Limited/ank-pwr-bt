@@ -1,6 +1,7 @@
 load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
 load("@aspect_rules_js//js:defs.bzl", "js_run_devserver", "js_test")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@npm//:http-server/package_json.bzl", http_server_bin = "bin")
@@ -125,7 +126,22 @@ js_run_devserver(
     )
     for name, entry, data in [
         ("protocol_test", "src/protocol/solix.test.ts", []),
+        ("driver_test", "src/protocol/driver.test.ts", []),
         # Reads the source tree to enforce layering, so it needs the sources.
         ("architecture_test", "src/architecture.test.ts", APP_SRCS),
     ]
 ]
+
+# The protocol layer, shared with the Node bridge (//bridge). Copied to bin
+# so the bridge's ts_project and esbuild can use it from another package.
+copy_to_bin(
+    name = "protocol_srcs",
+    srcs = glob(
+        ["src/protocol/**/*.ts"],
+        exclude = ["src/protocol/**/*.test.ts"],
+    ),
+    visibility = [
+        "//:__pkg__",
+        "//bridge:__pkg__",
+    ],
+)

@@ -1,6 +1,6 @@
 // Public surface of the SOLIX protocol layer. Pure TypeScript + WebCrypto:
-// no DOM and no Web Bluetooth, so it runs anywhere (browser, Bun tests, a
-// future Node/BLE bridge).
+// no DOM and no Web Bluetooth, so it runs anywhere (browser, Node tests and
+// the BlueZ bridge in bridge/).
 
 export { type AnkerRecord, CAPABILITY_ENCRYPTED_ECDH, KNOWN_PRODUCT_TYPES, parseAnkerRecord } from "./advertisement";
 export { fromHex, hex } from "./bytes";
@@ -14,3 +14,9 @@ export {
 } from "./models";
 export { type CommandOptions, type TimestampStyle, buildSettingCommand, settingCmd } from "./settings";
 export { type Params, buildParams, parseParams } from "./packet";
+export {
+  type DriverHints, type DriverMessage, type DriverOptions, type LogLevel, type OuterPreference, SessionDriver,
+  type Timers,
+} from "./driver";
+export { errMsg } from "./errors";
+export { ANKER_COMPANY_ID, SOLIX_COMMAND, SOLIX_SERVICE, SOLIX_SERVICE_8C85, SOLIX_TELEMETRY } from "./transport";

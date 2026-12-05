@@ -49,7 +49,7 @@ each depending only on the one below. `web/src/architecture.test.ts` enforces th
 
 | Layer | Path | Role |
 | --- | --- | --- |
-| Protocol | `web/src/protocol/` | Framing, crypto, handshake, device models. No DOM or Web Bluetooth. |
+| Protocol | `web/src/protocol/` | Framing, crypto, handshake, device models, and `SessionDriver` (handshake choice, retries, start-up commands, decoding), shared with `bridge/`. No DOM or Web Bluetooth. |
 | BLE client | `web/src/ble/` | `SolixClient`: connection, handshake retries, typed events. No DOM. |
 | UI | `web/src/ui/` | React + MUI status and debug pages, rendered from client events. |
 
@@ -69,6 +69,33 @@ To add a device, write a `DeviceModel` and register it in
 `protocol/models/index.ts`. Field maps can be tables decoded by
 `protocol/fieldmap.ts`, which uses anker-solix-api's offsets and data types, so
 its `mqttmap.py` entries port over almost line for line.
+
+## Home Assistant / Matter bridge (`bridge/`)
+
+A headless Node.js service that keeps a station connected over Bluetooth on a
+Linux host and presents it as a **Matter device**, so Home Assistant (or any
+Matter controller) sees its power readings, without the station ever joining
+Wi-Fi. It reuses `web/src/protocol/` unchanged; only the transport is new:
+BlueZ over D-Bus (`bridge/src/bluez.ts`) instead of Web Bluetooth.
+
+- One Matter node: an Electrical Sensor endpoint per port (AC in, solar in, AC
+  out, car DC out, USB-C1–3, USB-A, total out), Power Source endpoints for the
+  main battery and expansion pack, two Temperature Sensors, and a Contact
+  Sensor for AC grid presence.
+- Controls (C2000 Gen 2 settings commands): On/Off plugs for the car DC and AC
+  outputs, and Mode Selects for the max charge and min discharge limits. Their
+  state always follows the station's telemetry. The AC switch only shows its
+  state unless `SOLIX_ALLOW_AC_SWITCH=1`, because switching it off can cut
+  power to the network the bridge runs on.
+- `bazel build //bridge:bundle` gives one self-contained `solix-bridge.mjs`;
+  `bridge/Dockerfile` runs it on `node:24-alpine`. The container needs the
+  host's `/run/dbus` and host networking (mDNS), and an AppArmor profile that
+  allows D-Bus (Docker's default one blocks it).
+- Configuration is through environment variables, listed at the top of
+  `bridge/src/main.ts`. The first connection asks you to press the station's
+  IoT button; the log says when.
+- The device uses a Matter test certificate (vendor 0xFFF1), so HA's Matter
+  server accepts it only with its test-net DCL option enabled while adding it.
 
 ## License and disclaimer
 
