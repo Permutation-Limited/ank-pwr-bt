@@ -87,8 +87,11 @@ BlueZ over D-Bus (`bridge/src/bluez.ts`) instead of Web Bluetooth.
   state always follows the station's telemetry. The AC switch only shows its
   state unless `SOLIX_ALLOW_AC_SWITCH=1`, because switching it off can cut
   power to the network the bridge runs on.
-- `bazel build //bridge:bundle` gives one self-contained `solix-bridge.mjs`;
-  `bridge/Dockerfile` runs it on `node:24-alpine`. The container needs the
+- `bazel build //bridge:bundle` gives one self-contained `solix-bridge.mjs`.
+  `bazel build //bridge:image_tarball` puts it in a linux/amd64 container image
+  on `node:24-alpine` (rules_oci, base pinned by digest in `MODULE.bazel`), as
+  a tarball for `docker load`; `bazel run //bridge:image_load` loads it into
+  the local Docker. No Docker is needed to build it. The container needs the
   host's `/run/dbus` and host networking (mDNS), and an AppArmor profile that
   allows D-Bus (Docker's default one blocks it).
 - Configuration is through environment variables, listed at the top of

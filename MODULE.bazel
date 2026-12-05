@@ -5,6 +5,8 @@ bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
 bazel_dep(name = "aspect_rules_esbuild", version = "0.27.1")
 bazel_dep(name = "bazel_lib", version = "3.7.0")
 bazel_dep(name = "bazel_skylib", version = "1.8.2")
+bazel_dep(name = "rules_oci", version = "2.3.5")
+bazel_dep(name = "tar.bzl", version = "0.10.4")
 
 # Bazel 9 compatibility, as in rules_ts' own e2e setup.
 bazel_dep(name = "rules_nodejs", version = "6.7.7", repo_name = None)
@@ -31,3 +33,14 @@ use_repo(pnpm, "pnpm")
 rules_ts_ext = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext")
 rules_ts_ext.deps(ts_version_from = "//:package.json")
 use_repo(rules_ts_ext, "npm_typescript")
+
+# Base image for the bridge container (//bridge:image), pinned by digest.
+# node:24-alpine as of 2026-12-05; update the digest to take a newer Node 24.
+oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
+oci.pull(
+    name = "node_24_alpine",
+    digest = "sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54",
+    image = "index.docker.io/library/node",
+    platforms = ["linux/amd64"],
+)
+use_repo(oci, "node_24_alpine", "node_24_alpine_linux_amd64")

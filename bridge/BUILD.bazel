@@ -1,6 +1,8 @@
 load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
 load("@aspect_rules_js//js:defs.bzl", "js_test")
 load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
+load("@tar.bzl", "mutate", "tar")
 
 # solix-bridge: SOLIX station over BlueZ (D-Bus) -> Matter device.
 # Reuses web/src/protocol/ unchanged.
@@ -50,4 +52,48 @@ esbuild(
     tsconfig = "//:bridge_tsconfig",
     visibility = ["//visibility:public"],
     deps = DEPS,
+)
+
+# ------------------------------------------------------------------ container
+# The bundle on node:24-alpine (pinned by digest in MODULE.bazel). Built by
+# Bazel on any host, no Docker needed:
+#   bazel build //bridge:image_tarball   -> a `docker load`-able tarball (linux/amd64)
+#   bazel run //bridge:image_load        -> load it into the local Docker
+# The image is linux/amd64; for an arm64 host, pull linux/arm64/v8 in MODULE.bazel and use that base.
+
+tar(
+    name = "bundle_layer",
+    srcs = [":bundle"],
+    mutate = mutate(
+        package_dir = "app",
+        strip_prefix = package_name(),
+    ),
+)
+
+oci_image(
+    name = "image",
+    base = "@node_24_alpine_linux_amd64",
+    entrypoint = ["node", "/app/solix-bridge.mjs"],
+    env = {
+        "BRIDGE_DATA": "/data",
+        "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/run/dbus/system_bus_socket",
+        "NODE_ENV": "production",
+    },
+    tars = [":bundle_layer"],
+    # The base image's unprivileged user (uid 1000) unless compose overrides it.
+    user = "node",
+    workdir = "/data",
+)
+
+oci_load(
+    name = "image_load",
+    image = ":image",
+    repo_tags = ["solix-bridge:local"],
+)
+
+filegroup(
+    name = "image_tarball",
+    srcs = [":image_load"],
+    output_group = "tarball",
+    visibility = ["//visibility:public"],
 )
